@@ -224,6 +224,8 @@ static THD_FUNCTION(Thread1, arg)
   sd_card_load_config("autoload.ini");
 #endif
 
+  ez_home();                            // start in the home screen, the stock screens are one tap away
+
 //#ifndef TINYSA4
 //  ui_process();
 //#endif
@@ -347,6 +349,15 @@ static THD_FUNCTION(Thread1, arg)
     }
 #endif
 //    START_PROFILE
+    // A task screen is shown: it takes the inputs and does the drawing
+    if (ez_screen && !(sweep_mode & SWEEP_SELFTEST)) {
+      ez_run(completed);
+      completed = false;
+#ifdef __WATCHDOG__
+      wdgReset(&WDGD1);
+#endif
+      continue;
+    }
     // Process UI inputs
     if (!(sweep_mode & SWEEP_SELFTEST))
       ui_process();

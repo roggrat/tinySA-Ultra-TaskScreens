@@ -20,3 +20,6 @@ Rubbish*
 desktop.ini
 *.xml
 .megaignore
+
+# Pictures of the task screens
+!doc/taskscreens/*.png

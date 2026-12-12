@@ -1683,15 +1683,20 @@ void refresh_sweep_menu(int i);
 void save_to_sd(int mask);
 void drawMessageBox(const char *header, char *text, uint32_t delay);
 bool isFullScreenMode(void);
+extern uint8_t ez_screen;
 #ifdef __UI_OFF__
 extern bool ui_off;                 // the screen shows the ui off message, the drawing functions return at once
 extern volatile bool ui_on_notice;
 void set_ui(bool on);
 void set_ui_text(char *text);
-#define UI_OFF  ui_off
+#define UI_OFF  (ui_off || ez_screen)
 #else
-#define UI_OFF  false
+#define UI_OFF  (ez_screen != 0)
 #endif
+// Task screens in front of the stock user interface (ez_ui.c)
+extern uint8_t ez_screen;           // not 0: a task screen owns the display, the stock drawing is silent
+void ez_home(void);
+void ez_run(bool completed);
 int btn_side(void);
 extern int si5351_available;
 

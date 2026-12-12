@@ -2258,6 +2258,13 @@ static const int item_to_mode[2] = { 0,2 };
 #else
 static const int item_to_mode[4] = { 0,1,2,3 };
 #endif
+static UI_FUNCTION_CALLBACK(menu_ez_home_cb)
+{
+  (void)item;
+  (void)data;
+  ez_home();
+}
+
 static UI_FUNCTION_ADV_CALLBACK(menu_mode_acb)
 {
   (void)data;
@@ -5818,6 +5825,7 @@ const menuitem_t menu_mode[] = {
   { MT_FORM | MT_ADV_CALLBACK | MT_ICON,    I_LOW_OUTPUT+I_SINE,   "Signal Generator",     menu_mode_acb},
 //  { MT_FORM | MT_ADV_CALLBACK | MT_ICON,    I_HIGH_OUTPUT+I_GEN,    "%s to HIGH out",    menu_mode_acb},
   { MT_FORM | MT_ADV_CALLBACK | MT_ICON,    I_CONNECT+I_GEN,        "Calibration Output: %s",   menu_sreffer_acb},
+  { MT_FORM | MT_CALLBACK,                  0,                      "Home screen",              menu_ez_home_cb},
   { MT_FORM | MT_NONE,     0, NULL, NULL } // sentinel
 };
 #else
@@ -7240,6 +7248,7 @@ draw_button(uint16_t x, uint16_t y, uint16_t w, uint16_t h, ui_button_t *b)
 }
 
 void drawMessageBox(const char *header, char *text, uint32_t delay){
+  if (ez_screen) return;                // a task screen is shown
 #ifdef __UI_OFF__
   if (ui_off) {                         // the PC in control gets the message, without the delay
     shell_printf("%s: %s\r\n", header, text);
@@ -9054,5 +9063,85 @@ int check_touched(void)
     touched = true;
   return touched;
 }
+
+
+//=====================================================================================
+// Task screens (ez_ui.c): the glue to the stock user interface
+//=====================================================================================
+void ez_touch(int x, int y);
+void ez_jog(int dir);
+void ez_push(void);
+void ez_long_push(void);
+void ez_flush(void);
+
+static inline void pause_sweep(void)  { sweep_mode &= ~SWEEP_ENABLE; }
+static inline void resume_sweep(void) { sweep_mode |= SWEEP_ENABLE; }
+
+// The stock menus are left behind in a known state
+static void ez_hal_leave_stock(void)
+{
+  menu_current_level = 0;
+  selection = -1;
+  ui_mode = UI_NORMAL;
+}
+
+// Give the screen back to the stock user interface, generator: its signal generator form
+static void ez_hal_enter_stock(bool generator)
+{
+  ez_hal_leave_stock();
+  area_width  = AREA_WIDTH_NORMAL;
+  area_height = AREA_HEIGHT_NORMAL;
+  if (generator) {
+    menu_push_submenu(menu_mode);
+    menu_push_submenu(menu_lowoutputmode);
+  } else {
+    if (MODE_OUTPUT(setting.mode))
+      set_mode(M_LOW);
+    redraw_frame();
+    request_to_redraw_grid();
+    redraw_request |= REDRAW_CELLS | REDRAW_FREQUENCY | REDRAW_CAL_STATUS | REDRAW_MARKER | REDRAW_BATTERY | REDRAW_AREA;
+  }
+  resume_sweep();
+}
+
+// Jog button and touch screen, as ui_process() does for the stock screens
+static void ez_hal_input(void)
+{
+  int button_state = READ_PORT() & BUTTON_MASK;
+  if ((operation_requested & OP_LEVER) || previous_button_state != button_state) {
+    int status = btn_check();
+    if (status & EVT_BUTTON_SINGLE_CLICK) {
+      if (btn_wait_release() & EVT_BUTTON_DOWN_LONG)
+        ez_long_push();
+      else
+        ez_push();
+    } else if (status & (EVT_UP | EVT_DOWN)) {
+      do {
+        ez_jog((status & EVT_UP) ? 1 : -1);
+        if (!ez_screen) break;
+      } while ((status = btn_wait_release()) & (EVT_UP | EVT_DOWN));
+    }
+    previous_button_state = READ_PORT() & BUTTON_MASK;
+    chSysLock();
+    operation_requested &= ~OP_LEVER;
+    chSysUnlock();
+  }
+  if (ez_screen && (operation_requested & OP_TOUCH)) {
+    int touch_x, touch_y;
+    int status = touch_check();
+    if (status == EVT_TOUCH_PRESSED || status == EVT_TOUCH_DOWN) {
+      touch_position(&touch_x, &touch_y);
+      ez_touch(touch_x, touch_y);
+      ez_flush();
+      touch_wait_release();
+    }
+    chSysLock();
+    operation_requested &= ~OP_TOUCH;
+    chSysUnlock();
+  }
+  touch_start_watchdog();
+}
+
+#include "ez_ui.c"
 
 #pragma GCC pop_options
