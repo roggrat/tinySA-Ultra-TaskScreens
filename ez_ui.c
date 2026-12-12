@@ -11,8 +11,8 @@
 
 uint8_t ez_screen = 0;                    // 0: the stock user interface owns the screen
 
-enum { EZ_STOCK = 0, EZ_HOME, EZ_TXWARN, EZ_TX, EZ_SCAN, EZ_HUNT, EZ_GEN, EZ_ABOUT, EZ_KEYPAD };
-enum { EZ_KP_HUNT_F = 0, EZ_KP_GEN_F, EZ_KP_GEN_L };
+enum { EZ_STOCK = 0, EZ_HOME, EZ_TXWARN, EZ_TX, EZ_SCAN, EZ_HUNT, EZ_GEN, EZ_ABOUT, EZ_KEYPAD, EZ_RADIO };
+enum { EZ_KP_HUNT_F = 0, EZ_KP_GEN_F, EZ_KP_GEN_L, EZ_KP_RADIO_F };
 
 #define EZ_BG      RGB565( 14, 18, 26)
 #define EZ_PANEL   RGB565( 34, 42, 58)
@@ -56,13 +56,16 @@ static const uint8_t  ez_atts[]  = {0, 10, 20, 30, 40, 50, 60};         // dB
 static struct {
   uint8_t sel, band, txband, att, step, win, redraw, top_set;
   uint8_t kp_kind, kp_len, back, stale;
+  uint8_t rband, rmode, rfine;
+  int8_t  seek;
+  freq_t  radio_f;
   char    kp_buf[13];
   int16_t top;                            // band scan: level of the top of the plot
   freq_t  hunt_f, gen_f;
   float   hold, saved_gain;
   uint8_t hist_n;
   int8_t  hist[EZ_HIST_N];
-} ez = { .band = 14, .txband = 5, .att = 4, .step = 2, .win = 1, .hunt_f = 146520000 };
+} ez = { .band = 14, .txband = 5, .att = 4, .step = 2, .win = 1, .hunt_f = 146520000, .rband = 1, .rmode = 1, .radio_f = 87500000 };
 
 static char ez_buf[64];
 
@@ -121,7 +124,9 @@ static void ez_btn(int x, int y, int w, int h, const char *label, uint16_t bg)
 static void ez_title(const char *t)
 {
   ez_fill(0, 0, LCD_WIDTH, EZ_TITLE_H, EZ_BAR);
-  if (ez_screen != EZ_HOME && ez_screen != EZ_KEYPAD)
+  if (ez_screen == EZ_HOME)
+    ez_text(1, "About", 8, 8, EZ_TEXT, EZ_BAR);
+  else if (ez_screen != EZ_KEYPAD)
     ez_text(1, S_LARROW " HOME", 8, 8, EZ_TEXT, EZ_BAR);
   ez_ctext(1, t, LCD_WIDTH / 2, 8, EZ_TEXT, EZ_BAR);
   int mv = adc_vbat_read();
@@ -211,7 +216,7 @@ static const char * const ez_home_text[6][3] = {
   {"Signal",      "Hunt",      "level meter"},
   {"Signal",      "Generator", "frequency and level"},
   {"Full",        "Analyzer",  "all stock functions"},
-  {"About",       "",          "version, battery"},
+  {"Radio",       "",          "listen to AM and FM"},
 };
 
 static void ez_home_tile(int i)
@@ -310,8 +315,8 @@ static void ez_scan_update(void)
     }
     int x = 8 + (k % 2) * 236, y = EZ_SCAN_Y + EZ_SCAN_H + 12 + (k / 2) * 34;
     if (best < 0) {                       // no more signals: clear the rest of the list
-      ez_fill(x, y, 476 - x, 30, EZ_BG);
-      if (k < 2) ez_fill(8, y + 34, 468, 30, EZ_BG);
+      ez_fill(x - 4, y, 480 - x, 30, EZ_BG);
+      if (k < 2) ez_fill(4, y + 34, 472, 30, EZ_BG);
       if (k == 0) ez_text(1, "No signal above the noise", 16, y + 8, EZ_DIM, EZ_BG);
       break;
     }
@@ -576,6 +581,147 @@ static void ez_freq_jog(freq_t *f, int dir)
   if (*f > maxFreq) *f = maxFreq;
 }
 
+//------------------------------------------------------------------ radio
+// The tinySA has no real FM or AM detector: the level of the signal in the filter goes to the audio
+// output (the stock LISTEN function). That is AM as it is. FM is heard by tuning to the edge of the
+// filter, where a change of frequency becomes a change of level (slope detection).
+typedef struct { const char *name; uint32_t lo, hi; uint8_t step, mode; } ez_rband_t;   // kHz
+static const ez_rband_t ez_rbands[] = {
+  {"AM broadcast",    530,   1700,  10, 0},
+  {"FM broadcast",  87500, 108000, 100, 1},
+  {"Shortwave",      2300,  26100,   5, 0},
+  {"CB",            26965,  27405,  10, 0},
+  {"Airband",      118000, 137000,  25, 0},
+  {"Weather (US)", 162400, 162550,  25, 2},
+};
+#define EZ_RBANDS ((int)(sizeof ez_rbands / sizeof ez_rbands[0]))
+// per mode: name, filter width in 0.1 kHz, tuning offset in kHz to put the signal on the filter edge
+static const struct { const char *name; uint16_t rbw_x10, offset; } ez_rmodes[] = {
+  {"AM", 100, 0}, {"FM", 3000, 150}, {"NFM", 300, 15},
+};
+
+static void ez_radio_tune(void)
+{
+  if (setting.mode != M_LOW) reset_settings(M_LOW);
+  if (ez.radio_f < minFreq) ez.radio_f = minFreq;
+  if (ez.radio_f > maxFreq) ez.radio_f = maxFreq;
+  set_sweep_frequency(ST_CW, ez.radio_f);
+  set_RBW(ez_rmodes[ez.rmode].rbw_x10);
+  dirty = true;
+  pause_sweep();                          // no sweep: ez_run() tunes and listens
+}
+
+static uint32_t ez_radio_step(void) { return ez.rfine ? 1 : ez_rbands[ez.rband].step; }
+
+static void ez_radio_freq(void)
+{
+  ez_fmt_freq(ez_buf, sizeof ez_buf, ez.radio_f, false);
+  ez_field(2, ez_buf, 12, 76, 300, EZ_TEXT, EZ_BG);
+}
+
+static void ez_radio_draw(void)
+{
+  const ez_rband_t *b = &ez_rbands[ez.rband];
+  ez_clear("Radio");
+  ez_btn(8, 34, 56, 30, S_LARROW, EZ_BTN);
+  ez_btn(72, 34, 56, 30, S_RARROW, EZ_BTN);
+  int x = ez_text(1, b->name, 140, 42, EZ_ACC, EZ_BG) + 12;
+  plot_printf(ez_buf, sizeof ez_buf, "%u.%03u - %u.%03u MHz", b->lo / 1000, b->lo % 1000, b->hi / 1000, b->hi % 1000);
+  ez_text(0, ez_buf, x, 44, EZ_DIM, EZ_BG);
+  ez_radio_freq();
+  ez_step_label(ez_buf, sizeof ez_buf, "STEP", ez_radio_step());
+  ez_btn(328, 74, 144, 32, ez_buf, EZ_BTN);
+  plot_printf(ez_buf, sizeof ez_buf, "MODE %s", ez_rmodes[ez.rmode].name);
+  ez_btn(8, 116, 150, 32, ez_buf, EZ_BTN);
+  ez_btn(166, 116, 150, 32, S_LARROW " SEEK", EZ_BTN);
+  ez_btn(324, 116, 148, 32, "SEEK " S_RARROW, EZ_BTN);
+  ez_text(0, "Signal", 12, 172, EZ_DIM, EZ_BG);
+  ez_fill(20, 200, 440, 18, EZ_PANEL);
+  static const char * const t[] = {
+    "Sound comes from the audio output of the tinySA, there is no volume",
+    "control. FM is heard on the edge of the filter: if it sounds rough,",
+    "tap STEP for 1 kHz steps and tune a little up or down.",
+    "The level is measured when you tune; tap it to measure again.",
+  };
+  for (int i = 0; i < 4; i++) ez_text(0, t[i], 12, 236 + i * 16, EZ_DIM, EZ_BG);
+}
+
+static float ez_radio_meter(void)
+{
+  float v = ez_hal_measure(ez.radio_f);
+  plot_printf(ez_buf, sizeof ez_buf, "%.1f dBm", v);
+  ez_field(2, ez_buf, 80, 160, 240, EZ_ACC, EZ_BG);
+  int bar = (int)((v + 120) * 440 / 120);
+  if (bar < 0) bar = 0;
+  if (bar > 440) bar = 440;
+  ez_fill(20, 200, bar, 18, EZ_GOOD);
+  ez_fill(20 + bar, 200, 440 - bar, 18, EZ_PANEL);
+  return v;
+}
+
+static void ez_radio_move(int dir)
+{
+  const ez_rband_t *b = &ez_rbands[ez.rband];
+  freq_t s = ez_khz(ez_radio_step()), lo = ez_khz(b->lo), hi = ez_khz(b->hi);
+  if (dir > 0) ez.radio_f = ez.radio_f + s > hi ? lo : ez.radio_f + s;
+  else         ez.radio_f = ez.radio_f < lo + s ? hi : ez.radio_f - s;
+  ez_radio_tune();
+  ez_radio_freq();
+}
+
+static void ez_radio_band(int dir)
+{
+  for (int n = 0; n < EZ_RBANDS; n++) {
+    ez.rband = (ez.rband + EZ_RBANDS + dir) % EZ_RBANDS;
+    if (ez_khz(ez_rbands[ez.rband].hi) <= maxFreq) break;
+  }
+  ez.radio_f = ez_khz(ez_rbands[ez.rband].lo);
+  ez.rmode = ez_rbands[ez.rband].mode;
+  ez.rfine = 0;
+  ez_radio_tune();
+  ez.redraw = 1;
+}
+
+// Step through the band until a signal stands 15 dB above the weakest level met on the way, then
+// on to the top of that signal. Any touch or jog move stops it.
+static void ez_radio_seek(int dir)
+{
+  const ez_rband_t *b = &ez_rbands[ez.rband];
+  int n = (int)((b->hi - b->lo) / b->step);
+  float floor = ez_radio_meter(), top = -200;
+  freq_t first = 0, last = 0;             // the steps within 1 dB of the top of the signal found
+  ez.rfine = 0;
+  while (n-- > 0 && !ez_hal_abort()) {
+    ez_radio_move(dir);
+    float v = ez_radio_meter();
+    if (first && v < top - 3) {           // past the signal: its middle is the station
+      freq_t s = ez_khz(b->step), mid = first / 2 + last / 2;
+      ez.radio_f = ez_khz(b->lo) + (mid - ez_khz(b->lo) + s / 2) / s * s;
+      ez_radio_tune();
+      break;
+    }
+    if (v < floor) floor = v;
+    if (v > floor + 15) {
+      if (v > top + 1) { top = v; first = ez.radio_f; }
+      if (v >= top - 1) last = ez.radio_f;
+    }
+  }
+  ez.redraw = 1;
+}
+
+// Called from ez_run() on every pass: measure, show the level, then sound until the next input
+static void ez_radio_listen(void)
+{
+  if (ez.seek) {
+    int dir = ez.seek;
+    ez.seek = 0;
+    ez_radio_seek(dir);
+    return;
+  }
+  ez_radio_meter();
+  ez_hal_listen(ez.radio_f + ez_khz(ez_rmodes[ez.rmode].offset));
+}
+
 //------------------------------------------------------------------ about
 static void ez_about_draw(void)
 {
@@ -594,10 +740,12 @@ static void ez_about_draw(void)
     "",
     "From the stock screens: MODE > Home screen comes back here.",
     "Holding the jog button in for a second also goes HOME.",
+    "",
+    "Radio uses the audio output of the tinySA (stock LISTEN).",
   };
   y += 14;
-  for (int i = 0; i < 7; i++) ez_text(0, t[i], 16, y += 16, EZ_TEXT, EZ_BG);
-  ez_btn(16, 262, 200, 46, "HOME", EZ_BTN);
+  for (int i = 0; i < 9; i++) ez_text(0, t[i], 16, y += 16, EZ_TEXT, EZ_BG);
+  ez_btn(16, 276, 200, 38, "HOME", EZ_BTN);
 }
 
 //------------------------------------------------------------------ keypad
@@ -658,6 +806,7 @@ static void ez_kp_enter(int unit)
     if (f < minFreq) f = minFreq;
     if (f > maxFreq) f = maxFreq;
     if (ez.kp_kind == EZ_KP_HUNT_F) { ez.hunt_f = f; ez_hunt_tune(); }
+    else if (ez.kp_kind == EZ_KP_RADIO_F) { ez.radio_f = f; ez_radio_tune(); }
     else { set_sweep_frequency(ST_CW, f); set_level(get_level()); }
   } else {
     float v = (float)ip + (float)fp / (float)fd;
@@ -695,6 +844,7 @@ static void ez_goto(int s)
   int old = ez_screen;
   if (old == EZ_TX) set_external_gain(ez.saved_gain);
   if (old == EZ_HUNT) set_sweep_points(POINTS_COUNT);
+  if (old == EZ_RADIO) reset_settings(M_LOW);                 // the automatic filter width again
   if (old == EZ_GEN && s != EZ_STOCK) set_mode(M_LOW);        // output off
   ez_screen = s;
   ez.redraw = 1;
@@ -709,6 +859,7 @@ static void ez_goto(int s)
   case EZ_SCAN: ez_scan_enter(true); break;
   case EZ_HUNT: reset_settings(M_LOW); ez_hunt_tune(); break;
   case EZ_GEN:  ez_gen_enter(); break;
+  case EZ_RADIO: ez_radio_tune(); break;
   }
 }
 
@@ -730,12 +881,13 @@ static void ez_draw(void)
   case EZ_GEN:    ez_gen_draw(); break;
   case EZ_ABOUT:  ez_about_draw(); break;
   case EZ_KEYPAD: ez_kp_draw(); break;
+  case EZ_RADIO:  ez_radio_draw(); break;
   }
 }
 
 static void ez_home_select(int i)
 {
-  static const uint8_t target[6] = {EZ_TXWARN, EZ_SCAN, EZ_HUNT, EZ_GEN, EZ_STOCK, EZ_ABOUT};
+  static const uint8_t target[6] = {EZ_TXWARN, EZ_SCAN, EZ_HUNT, EZ_GEN, EZ_STOCK, EZ_RADIO};
   ez.sel = i;
   if (target[i] == EZ_STOCK) { ez_screen = EZ_STOCK; ez_hal_enter_stock(false); }
   else ez_goto(target[i]);
@@ -747,7 +899,8 @@ void ez_touch(int x, int y)
   if (ez_screen != EZ_HOME && ez_screen != EZ_KEYPAD && y < EZ_TITLE_H && x < 110) { ez_goto(EZ_HOME); return; }
   switch (ez_screen) {
   case EZ_HOME:
-    if (y >= 40 && x >= 8) {
+    if (y < EZ_TITLE_H && x < 110) ez_goto(EZ_ABOUT);
+    else if (y >= 40 && x >= 8) {
       int i = (x - 8) / 157 + ((y - 40) / 139) * 3;
       if (i < 6 && (x - 8) / 157 < 3) ez_home_select(i);
     }
@@ -790,7 +943,17 @@ void ez_touch(int x, int y)
     else if (y >= 254 && y < 300) { ez_screen = EZ_STOCK; ez_hal_enter_stock(true); }
     break;
   case EZ_ABOUT:
-    if (y >= 250) ez_goto(EZ_HOME);
+    if (y >= 270) ez_goto(EZ_HOME);
+    break;
+  case EZ_RADIO:
+    if (EZ_IN(x, y, 0, 30, 136, 40)) ez_radio_band(x < 68 ? -1 : 1);
+    else if (EZ_IN(x, y, 0, 70, 320, 42)) ez_kp_open(EZ_KP_RADIO_F);
+    else if (EZ_IN(x, y, 320, 70, 160, 42)) { ez.rfine = !ez.rfine; ez.redraw = 1; }
+    else if (EZ_IN(x, y, 0, 112, 162, 40)) {
+      ez.rmode = (ez.rmode + 1) % 3;
+      ez_radio_tune();
+      ez.redraw = 1;
+    } else if (EZ_IN(x, y, 162, 112, 318, 40)) ez.seek = x < 320 ? -1 : 1;
     break;
   case EZ_KEYPAD:
     ez_kp_touch(x, y);
@@ -823,6 +986,9 @@ void ez_jog(int dir)
     ez_freq_jog(&ez.hunt_f, dir);
     ez_hunt_tune();
     ez_hunt_freq();
+    break;
+  case EZ_RADIO:
+    ez_radio_move(dir);
     break;
   case EZ_GEN:
     ez_freq_jog(&ez.gen_f, dir);
@@ -872,6 +1038,10 @@ void ez_run(bool completed)
     ez.redraw = 0;
     ez_draw();
     return;                               // the data on hand may be from before the change
+  }
+  if (ez_screen == EZ_RADIO) {
+    ez_radio_listen();
+    return;
   }
   if (!completed) return;
   switch (ez_screen) {

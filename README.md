@@ -1,6 +1,6 @@
 # Task screens for the tinySA Ultra
 
-A home menu and four task screens in front of the stock tinySA Ultra firmware:
+A home menu and five task screens in front of the stock tinySA Ultra firmware:
 pick a job, read the answer. Nothing of the stock firmware is removed. The full
 analyzer, with every menu, calibration, self test, storage and PC command, is
 one tap away.
@@ -9,9 +9,13 @@ one tap away.
 |---|---|---|
 | ![Home](doc/taskscreens/unit-home.png) | ![Band Scan](doc/taskscreens/sim-band-scan-2m.png) | ![Transmitter Check](doc/taskscreens/sim-tx-pass.png) |
 
-| Signal Hunt | Signal Generator | Stock analyzer, still there |
+| Signal Hunt | Signal Generator | Radio |
 |---|---|---|
-| ![Signal Hunt](doc/taskscreens/sim-signal-hunt.png) | ![Signal Generator](doc/taskscreens/sim-generator-on.png) | ![Stock analyzer](doc/taskscreens/unit-stock-analyzer.png) |
+| ![Signal Hunt](doc/taskscreens/sim-signal-hunt.png) | ![Signal Generator](doc/taskscreens/sim-generator-on.png) | ![Radio](doc/taskscreens/sim-radio-fm.png) |
+
+The stock analyzer is still there, unchanged:
+
+![Stock analyzer](doc/taskscreens/unit-stock-analyzer.png)
 
 Built on the [tinySA firmware](https://github.com/erikkaashoek/tinySA) by Erik
 Kaashoek (v1.4-345), which is based on NanoVNA by edy555. This is an
@@ -27,6 +31,9 @@ tinySA is a trademark of its owner. The stock firmware's own README is kept as
 - **No reading has been checked against a known signal yet.** Transmitter
   Check in particular has only seen made-up signals in the simulator. Treat its
   pass or fail as a hint until you have compared it with the stock analyzer.
+- **Nobody has listened to the Radio screen yet.** On the unit it tunes, sets
+  the filter and runs the stock audio routine, but the tests were done with no
+  antenna and no headphones. How good it sounds, FM above all, is unknown.
 - The tinySA Ultra+ and the basic tinySA are untested. The screens are built
   for the Ultra's 480x320 display only.
 - There is no ready-made binary yet; you build it yourself (below).
@@ -42,6 +49,8 @@ against made-up signals.
 
 Six tiles. Tap one, or move with the jog switch and press it. On any task
 screen, tap **HOME** at the top left or hold the jog button in for a second.
+**About** at the top left of the home screen shows the firmware version and
+the battery voltage.
 
 ### Band Scan
 
@@ -121,6 +130,34 @@ screen switches it off.
 - **MODULATION, SWEEP, MORE ...** opens the stock generator form with
   everything else.
 
+### Radio
+
+![Radio on the unit, FM](doc/taskscreens/unit-radio-fm.png)
+![Radio on the unit, AM](doc/taskscreens/unit-radio-am.png)
+
+Tune to a station and listen on the audio output of the tinySA. There is no
+loudspeaker and no volume control: use headphones or an amplifier with its
+own.
+
+The tinySA has no real AM or FM detector. This screen uses the stock LISTEN
+function, which sends the level of the signal inside the filter to the audio
+output. That is AM reception as it stands. FM is received by tuning the filter
+so that the station sits on its edge, where a change of frequency becomes a
+change of level (slope detection). The screen does that offset for you, but
+expect AM-radio quality at best from an FM station, and nudge the tuning if it
+sounds rough.
+
+- Bands: AM broadcast, FM broadcast, shortwave, CB, airband, US weather radio.
+  The arrow buttons change the band and set the matching mode and step.
+- **MODE**: AM (10 kHz filter), FM (300 kHz filter, tuned 150 kHz off) or NFM
+  (30 kHz filter, tuned 15 kHz off).
+- **SEEK** steps through the band and stops on the middle of the next signal
+  that stands 15 dB above the weakest level met on the way. Any touch stops it.
+- Tap the frequency to type one, step with the jog switch, **STEP** switches
+  between the band's step and 1 kHz.
+- The signal level is measured each time you tune; tap the screen to measure
+  again. The sound stops for a moment whenever the screen is touched.
+
 ### Full Analyzer and the way back
 
 ![Stock MODE menu with the new entry](doc/taskscreens/unit-stock-mode-menu.png)
@@ -170,7 +207,7 @@ with other gcc versions are known to show noise or fail the self test. See
     cd tinySA-Ultra-TaskScreens
     make TARGET=F303
 
-The firmware is `build/tinySA4.bin`, about 220 KB of the 240 KB available.
+The firmware is `build/tinySA4.bin`, about 222 KB of the 240 KB available.
 
 ## Install
 
@@ -198,14 +235,14 @@ jog button held in at power on.
   the stock screen update. The sweep itself, the calibration and all
   measurement code are the stock ones.
 - The screens use the fonts already in the firmware, so the whole addition is
-  about 12 KB.
+  about 15 KB.
 
 ### Simulator
 
     make -C sim
 
 compiles the same `ez_ui.c` on a PC against a frame buffer and a made-up
-spectrum, plays a list of taps and jog moves, checks 24 things about the
+spectrum, plays a list of taps and jog moves, checks 34 things about the
 result, and writes a picture of every screen to `sim/out`. It stops with an
 error if anything is drawn outside the screen. Written on macOS, where the
 pictures are converted to PNG; elsewhere they stay BMP.

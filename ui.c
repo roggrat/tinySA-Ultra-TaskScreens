@@ -9142,6 +9142,24 @@ static void ez_hal_input(void)
   touch_start_watchdog();
 }
 
+// One measurement at a frequency, in dBm; the first one after a change also sets up the hardware
+static float ez_hal_measure(freq_t f)
+{
+  return PURE_TO_float(perform(false, 0, f, false));
+}
+
+// Tune and send the level of the signal to the audio output until a touch, a jog move or a command
+static void ez_hal_listen(freq_t f)
+{
+  perform(false, 0, f, false);
+  SI4432_Listen(0);
+}
+
+static bool ez_hal_abort(void)
+{
+  return operation_requested != OP_NONE || (READ_PORT() & BUTTON_MASK) != previous_button_state;
+}
+
 #include "ez_ui.c"
 
 #pragma GCC pop_options

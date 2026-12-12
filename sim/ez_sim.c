@@ -183,7 +183,8 @@ static void set_level(float v) { setting.level = v < level_min() ? level_min() :
 static float get_level(void) { return setting.level; }
 static void toggle_mute(void) { setting.mute = !setting.mute; }
 static void set_external_gain(float g) { setting.external_gain = g; }
-static void set_RBW(uint32_t rbw_x10) { (void)rbw_x10; }
+static uint32_t rbw_set;
+static void set_RBW(uint32_t rbw_x10) { rbw_set = rbw_x10; }
 #define POINTS_COUNT 450
 static void set_sweep_points(uint16_t n) { sweep_points = n; }
 static void pause_sweep(void) { sweeping = false; }
@@ -196,6 +197,11 @@ void ez_long_push(void);
 static void ez_hal_leave_stock(void) { stock_shown = false; }
 static void ez_hal_enter_stock(bool generator) { stock_shown = true; stock_generator = generator; }
 static void ez_hal_input(void) {}
+static float ez_hal_measure(freq_t f);
+static freq_t listening_to;
+static int listen_calls;
+static void ez_hal_listen(freq_t f) { listening_to = f; listen_calls++; }
+static bool ez_hal_abort(void) { return false; }
 
 #include "../ez_ui.c"
 
@@ -203,6 +209,20 @@ static void ez_hal_input(void) {}
 typedef struct { double f, level, width; } tone_t;     // Hz, dBm at the connector, Hz
 static const tone_t *tones;
 static int n_tones;
+
+static double level_at(double f, double rbw)
+{
+  double p = pow(10, (-150 + 10 * log10(rbw)) / 10);
+  for (int k = 0; k < n_tones; k++) {
+    double d = fabs(f - tones[k].f) - tones[k].width / 2;
+    if (d < 0) d = 0;
+    double att = d < rbw / 2 ? 0 : 60 * log10(d / (rbw / 2)) + 6;
+    p += pow(10, (tones[k].level - att) / 10);
+  }
+  return 10 * log10(p);
+}
+
+static float ez_hal_measure(freq_t f) { return (float)level_at((double)f, rbw_set * 100.0); }
 
 static void sweep(void)
 {
@@ -352,11 +372,48 @@ int main(void)
   run(1);
   expect(ez_screen == EZ_HOME && setting.mode == M_LOW, "home from the stock generator switches the output off");
 
-  ez_touch(400, 250);                                   // About
+  ez_touch(30, 10);                                     // About, at the left of the home title
   run(1);
+  expect(ez_screen == EZ_ABOUT, "About opens from the home title");
   save("19_about");
   ez_push();
   run(1);
+
+  tones = air; n_tones = sizeof air / sizeof air[0];
+  ez_touch(400, 250);                                   // Radio
+  run(2);
+  expect(ez_screen == EZ_RADIO && !sweeping && rbw_set == 3000, "radio starts on FM broadcast, wide filter, no sweep");
+  expect(listening_to == 87500000 + 150000, "FM is tuned to the edge of the filter");
+  save("20_radio_start");
+  ez_touch(400, 130);                                   // SEEK up
+  run(2);
+  expect(ez.radio_f == 88500000, "seek stops at the first station");
+  save("21_radio_fm_station");
+  ez_touch(400, 130);
+  run(2);
+  expect(ez.radio_f == 94900000, "seek goes on to the next station");
+  ez_jog(1);
+  run(1);
+  expect(ez.radio_f == 95000000 && listening_to == 95150000, "jog steps 100 kHz and retunes");
+  ez_touch(400, 90); run(1);                            // STEP -> 1 kHz
+  ez_jog(-1); run(1);
+  expect(ez.radio_f == 94999000, "fine step is 1 kHz");
+  ez_touch(40, 48);                                     // band left: AM broadcast
+  run(2);
+  expect(ez.radio_f == 530000 && rbw_set == 100 && listening_to == 530000, "AM broadcast: 10 kHz filter, tuned on frequency");
+  save("22_radio_am");
+  ez_touch(100, 90);                                    // frequency keypad
+  ez_touch(60, 230); ez_touch(180, 290); ez_touch(60, 230); ez_touch(180, 290); ez_touch(420, 230);   // 1010 kHz
+  run(2);
+  expect(ez_screen == EZ_RADIO && ez.radio_f == 1010000 && listening_to == 1010000, "keypad tunes the radio");
+  ez_touch(80, 130);                                    // MODE -> FM
+  run(2);
+  expect(rbw_set == 3000 && listening_to == 1160000, "MODE changes filter and offset");
+  int calls = listen_calls;
+  ez_long_push();
+  run(2);
+  expect(ez_screen == EZ_HOME && listen_calls == calls, "home stops the listening");
+
   ez_touch(240, 250);                                   // Full Analyzer
   expect(ez_screen == EZ_STOCK && stock_shown && !stock_generator, "Full Analyzer hands over to the stock screens");
   printf("all checks passed\n");
