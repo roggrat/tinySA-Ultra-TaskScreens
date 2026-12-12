@@ -201,7 +201,8 @@ static float ez_hal_measure(freq_t f);
 static freq_t listening_to;
 static int listen_calls;
 static int listen_gain;
-static void ez_hal_listen(freq_t f, int gain) { listening_to = f; listen_gain = gain; listen_calls++; }
+static bool (*listen_tap)(int);
+static uint32_t ez_hal_listen(freq_t f, int gain, bool (*tap)(int)) { listening_to = f; listen_gain = gain; listen_tap = tap; listen_calls++; return 8333; }
 static bool ez_hal_abort(void) { return false; }
 
 #include "../ez_ui.c"
@@ -224,6 +225,36 @@ static double level_at(double f, double rbw)
 }
 
 static float ez_hal_measure(freq_t f) { return (float)level_at((double)f, rbw_set * 100.0); }
+
+// Weather radio alert as the audio loop would deliver it: the tones as a level change of amp RSSI
+// steps, noise on top, rounded to an eighth of a step. speed is the error of the sample clock.
+static unsigned rnd_state = 12345;
+static double rnd(void) { rnd_state = rnd_state * 1103515245u + 12345u; return ((rnd_state >> 8) & 0xffff) / 65536.0 - 0.5; }
+static double same_ph;
+static int same_hits;
+static void same_feed(int bit, double seconds, double amp, double noise, double speed)
+{
+  static double t_left = 0;
+  t_left += seconds;
+  double dt = speed / 8333.3333;
+  while (t_left > 0) {
+    double f = bit < 0 ? 0 : bit ? 2083.3333 : 1562.5;
+    same_ph += 2 * M_PI * f * dt;
+    double v = (bit < 0 ? 0 : amp * sin(same_ph)) + noise * (rnd() + rnd() + rnd()) * 2;
+    if (ez_same_sample((int)(floor(v * 8 + 0.5) * 32))) same_hits++;
+    t_left -= dt;
+  }
+}
+static void same_burst(const char *text, double amp, double noise, double speed)
+{
+  for (int rep = 0; rep < 3; rep++) {
+    for (int i = 0; i < 16 + (int)strlen(text); i++) {
+      int c = i < 16 ? 0xAB : (unsigned char)text[i - 16];
+      for (int b = 0; b < 8; b++) same_feed((c >> b) & 1, 1 / 520.8333, amp, noise, speed);
+    }
+    same_feed(-1, 1.0, amp, noise, speed);
+  }
+}
 
 static void sweep(void)
 {
@@ -414,6 +445,32 @@ int main(void)
   ez_touch(80, 130);                                    // MODE -> FM
   run(2);
   expect(rbw_set == 3000 && listening_to == 1160000, "MODE changes filter and offset");
+  ez_touch(40, 48); run(2);                             // band left from AM: weather
+  expect(ez.rband == EZ_RBAND_WX && ez.radio_f == 162400000 && rbw_set == 300 && listen_tap == ez_same_sample,
+         "weather band: NFM and the alert decoder listens");
+  save("24_radio_weather_waiting");
+  const char *rwt = "ZCZC-WXR-RWT-048453-048491-048209+0030-3461815-KEC8/NWS-";
+  same_feed(-1, 20, 0, 1.0, 1);
+  expect(same_hits == 0 && ez_same.msg[0] == 0, "20 s of noise is not an alert");
+  same_burst(rwt, 3, 0.3, 1);
+  expect(same_hits == 3 && strcmp(ez_same.msg, rwt) == 0, "alert decoded from all three bursts");
+  run(1);
+  save("25_radio_weather_test");
+  const char *tor = "ZCZC-WXR-TOR-048453+0045-3462030-KEC8/NWS-";
+  same_hits = 0; same_burst(tor, 1.0, 0.5, 1.012);
+  expect(same_hits >= 1 && strcmp(ez_same.msg, tor) == 0, "weak, noisy alert with the sample clock 1.2% off");
+  run(1);
+  save("26_radio_weather_tornado");
+  same_hits = 0; same_burst(tor, 3, 0.3, 0.985);
+  expect(same_hits == 3, "sample clock 1.5% slow");
+  same_hits = 0; same_burst("ZCZC-WXR-T\x01R-048453+0045-3462030-KEC8/NWS-", 3, 0.3, 1);
+  expect(same_hits == 0, "a damaged alert is dropped");
+  same_hits = 0; same_burst("NNNN", 3, 0.3, 1);
+  expect(same_hits == 3 && ez_same.eom, "end of message seen");
+  run(1);
+  save("27_radio_weather_ended");
+  ez_touch(100, 48); run(2);                            // band right: back to AM
+  expect(listen_tap == NULL, "no decoder outside the weather band");
   int calls = listen_calls;
   ez_long_push();
   run(2);

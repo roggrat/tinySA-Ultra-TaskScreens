@@ -9149,10 +9149,14 @@ static float ez_hal_measure(freq_t f)
 }
 
 // Tune and send the level of the signal to the audio output until a touch, a jog move or a command
-static void ez_hal_listen(freq_t f, int gain)
+// Returns the samples per second it made, 0 when it ran too short to tell
+static uint32_t ez_hal_listen(freq_t f, int gain, bool (*tap)(int))
 {
   perform(false, 0, f, false);
-  SI4463_listen_gain(gain);
+  systime_t t = chVTGetSystemTimeX();
+  uint32_t n = SI4463_listen_gain(gain, tap);
+  uint32_t ms = ST2MS(chVTGetSystemTimeX() - t);
+  return ms >= 500 ? (uint32_t)((uint64_t)n * 1000 / ms) : 0;
 }
 
 static bool ez_hal_abort(void)

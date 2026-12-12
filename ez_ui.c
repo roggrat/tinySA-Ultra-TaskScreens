@@ -581,6 +581,145 @@ static void ez_freq_jog(freq_t *f, int dir)
   if (*f > maxFreq) *f = maxFreq;
 }
 
+//------------------------------------------------------------------ weather radio alerts (SAME)
+// US weather radio and broadcast stations announce an alert with a data burst, sent three times:
+// 520.83 bits per second, a 1 is four cycles of 2083.3 Hz, a 0 is three cycles of 1562.5 Hz.
+// Sixteen bytes 0xAB come first, then text: ZCZC-ORG-EEE-PSSCCC-PSSCCC+TTTT-JJJHHMM-LLLLLLLL-
+// The audio loop gives 16 samples per bit. Both tones fit a whole number of times in 16 samples,
+// so two correlations over the last 16 samples tell which tone is there, whatever its phase.
+#define EZ_SAME_MAX 96
+static const int8_t ez_sin16[16] = {0, 49, 90, 117, 127, 117, 90, 49, 0, -49, -90, -117, -127, -117, -90, -49};
+static struct {
+  int16_t x[16];
+  uint8_t n, phase, last, synced, nbits, len, dashes;
+  uint16_t reg;
+  char buf[EZ_SAME_MAX];
+  char msg[EZ_SAME_MAX];                  // the last alert header received whole
+  uint8_t fresh, eom;
+  uint32_t rate;
+} ez_same;
+
+static bool ez_same_byte(uint8_t c)
+{
+  if (ez_same.len < 4) {                  // ZCZC starts an alert, NNNN ends one
+    if (c == 0xAB && ez_same.len == 0) return false;
+    if ((c != 'Z' && c != 'C' && c != 'N') || (ez_same.len && (c == 'N') != (ez_same.buf[0] == 'N'))) goto drop;
+    ez_same.buf[ez_same.len++] = c;
+    if (ez_same.len == 4) {
+      if (memcmp(ez_same.buf, "NNNN", 4) == 0) { ez_same.eom = ez_same.fresh = 1; goto drop_done; }
+      if (memcmp(ez_same.buf, "ZCZC", 4) != 0) goto drop;
+      ez_same.dashes = 0;
+    }
+    return false;
+  }
+  if (!(c == '-' || c == '+' || c == '/' || c == ' ' || (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z'))) goto drop;
+  if (ez_same.len >= EZ_SAME_MAX - 1) goto drop;
+  ez_same.buf[ez_same.len++] = c;
+  if (c == '+') ez_same.dashes = 1;
+  else if (c == '-' && ez_same.dashes && ++ez_same.dashes == 4) {      // the dash after the station name
+    ez_same.buf[ez_same.len] = 0;
+    memcpy(ez_same.msg, ez_same.buf, EZ_SAME_MAX);
+    ez_same.eom = 0;
+    ez_same.fresh = 1;
+    goto drop_done;
+  }
+  return false;
+drop_done:
+  ez_same.synced = 0;
+  return true;
+drop:
+  ez_same.synced = 0;
+  return false;
+}
+
+// One audio sample; true when an alert or its end has just been received
+static bool ez_same_sample(int d)
+{
+  d >>= 4;
+  if (d > 1023) d = 1023;
+  if (d < -1023) d = -1023;
+  ez_same.x[ez_same.n++ & 15] = d;
+  int32_t mi = 0, mq = 0, si = 0, sq = 0;
+  for (int k = 0; k < 16; k++) {
+    int32_t v = ez_same.x[k];
+    mi += v * ez_sin16[(4 * k) & 15];
+    mq += v * ez_sin16[(4 * k + 4) & 15];
+    si += v * ez_sin16[(3 * k) & 15];
+    sq += v * ez_sin16[(3 * k + 4) & 15];
+  }
+  mi >>= 8; mq >>= 8; si >>= 8; sq >>= 8;
+  uint8_t bit = mi * mi + mq * mq > si * si + sq * sq;
+  if (bit != ez_same.last) {              // a change of tone is seen half a bit after it happened
+    ez_same.last = bit;
+    if (ez_same.phase >= 1 && ez_same.phase < 8) ez_same.phase--;
+    else if (ez_same.phase >= 8) ez_same.phase++;
+  }
+  ez_same.phase = (ez_same.phase + 1) & 15;
+  if (ez_same.phase != 8) return false;   // the middle of the bit
+  ez_same.reg = (ez_same.reg >> 1) | (bit << 15);
+  if (!ez_same.synced) {
+    if (ez_same.reg == 0xABAB) { ez_same.synced = 1; ez_same.nbits = 0; ez_same.len = 0; }
+    return false;
+  }
+  if (++ez_same.nbits < 8) return false;
+  ez_same.nbits = 0;
+  return ez_same_byte(ez_same.reg >> 8);
+}
+
+static const struct { char code[4]; const char *name; } ez_same_events[] = {
+  {"TOR", "Tornado Warning"},        {"TOA", "Tornado Watch"},
+  {"SVR", "Severe Thunderstorm Warning"}, {"SVA", "Severe Thunderstorm Watch"},
+  {"SVS", "Severe Weather Statement"}, {"SPS", "Special Weather Statement"},
+  {"FFW", "Flash Flood Warning"},    {"FFA", "Flash Flood Watch"},
+  {"FLW", "Flood Warning"},          {"FLA", "Flood Watch"},
+  {"WSW", "Winter Storm Warning"},   {"WSA", "Winter Storm Watch"},
+  {"BZW", "Blizzard Warning"},       {"HWW", "High Wind Warning"},
+  {"HUW", "Hurricane Warning"},      {"HUA", "Hurricane Watch"},
+  {"TRW", "Tropical Storm Warning"}, {"TSW", "Tsunami Warning"},
+  {"EWW", "Extreme Wind Warning"},   {"SMW", "Special Marine Warning"},
+  {"FRW", "Fire Warning"},           {"CEM", "Civil Emergency Message"},
+  {"CAE", "Child Abduction Emergency"}, {"EVI", "Evacuation Immediate"},
+  {"SPW", "Shelter in Place Warning"}, {"EAN", "National Emergency"},
+  {"NPT", "National Periodic Test"}, {"RMT", "Required Monthly Test"},
+  {"RWT", "Required Weekly Test"},   {"DMO", "Demonstration"},
+};
+
+// The lower part of the Radio screen on the weather band
+static void ez_same_draw(void)
+{
+  const char *m = ez_same.msg;
+  ez_fill(0, 228, 480, 92, EZ_BG);
+  if (ez_same.rate) {
+    plot_printf(ez_buf, sizeof ez_buf, "%u samples/s", ez_same.rate);
+    ez_text(0, ez_buf, 370, 304, EZ_DIM, EZ_BG);
+  }
+  if (strlen(m) < 14 || m[8] != '-') {
+    ez_text(0, "Waiting for an alert. Weather radio sends a short data burst before", 12, 236, EZ_DIM, EZ_BG);
+    ez_text(0, "each alert and the weekly test; it shows here when one is received.", 12, 252, EZ_DIM, EZ_BG);
+    return;
+  }
+  const char *name = NULL;
+  for (unsigned i = 0; i < sizeof ez_same_events / sizeof ez_same_events[0]; i++)
+    if (memcmp(m + 9, ez_same_events[i].code, 3) == 0) name = ez_same_events[i].name;
+  plot_printf(ez_buf, sizeof ez_buf, "%s%s%.3s%s%s", name ? name : "Alert ", name ? " (" : "", m + 9, name ? ")" : "", ez_same.eom ? " - ended" : "");
+  ez_text(1, ez_buf, 12, 232, ez_same.eom ? EZ_DIM : EZ_ACC, EZ_BG);
+  const char *plus = strchr(m, '+');
+  if (plus == NULL || strlen(plus) < 15) return;
+  // +TTTT-JJJHHMM-LLLLLLLL-
+  char station[9];
+  int n = 0;
+  for (const char *p = plus + 14; *p && *p != '-' && n < 8; p++) station[n++] = *p;
+  station[n] = 0;
+  plot_printf(ez_buf, sizeof ez_buf, "From %.3s %s, for %.2s:%.2s h, issued day %.3s at %.2s:%.2s UTC",
+              m + 5, station, plus + 1, plus + 3, plus + 6, plus + 9, plus + 11);
+  ez_text(0, ez_buf, 12, 254, EZ_TEXT, EZ_BG);
+  n = plot_printf(ez_buf, sizeof ez_buf, "Areas");
+  for (const char *p = m + 13; p < plus && n < 58; p += 7)
+    n += plot_printf(ez_buf + n, sizeof ez_buf - n, " %.6s", p);
+  ez_text(0, ez_buf, 12, 270, EZ_TEXT, EZ_BG);
+  ez_text(0, "Area: state and county number (FIPS)", 12, 304, EZ_DIM, EZ_BG);
+}
+
 //------------------------------------------------------------------ radio
 // The tinySA has no real FM or AM detector: the level of the signal in the filter goes to the audio
 // output (the stock LISTEN function). That is AM as it is. FM is heard by tuning to the edge of the
@@ -595,6 +734,7 @@ static const ez_rband_t ez_rbands[] = {
   {"Weather (US)", 162400, 162550,  25, 2},
 };
 #define EZ_RBANDS ((int)(sizeof ez_rbands / sizeof ez_rbands[0]))
+#define EZ_RBAND_WX 5
 // per mode: name, filter width in 0.1 kHz, tuning offset in kHz to put the signal on the filter edge
 // and the fine tuning step in kHz
 static const struct { const char *name; uint16_t rbw_x10, offset; uint8_t fine; } ez_rmodes[] = {
@@ -646,7 +786,8 @@ static void ez_radio_draw(void)
     "STEP for small steps and tune a little up or down.",
     "The level is measured when you tune; tap it to measure again.",
   };
-  for (int i = 0; i < 4; i++) ez_text(0, t[i], 12, 236 + i * 16, EZ_DIM, EZ_BG);
+  if (ez.rband == EZ_RBAND_WX) ez_same_draw();
+  else for (int i = 0; i < 4; i++) ez_text(0, t[i], 12, 236 + i * 16, EZ_DIM, EZ_BG);
 }
 
 static float ez_radio_meter(void)
@@ -722,7 +863,13 @@ static void ez_radio_listen(void)
     return;
   }
   ez_radio_meter();
-  ez_hal_listen(ez.radio_f + ez_khz(ez_rmodes[ez.rmode].offset), 16 << ez.rvol);
+  bool wx = ez.rband == EZ_RBAND_WX;
+  uint32_t rate = ez_hal_listen(ez.radio_f + ez_khz(ez_rmodes[ez.rmode].offset), 16 << ez.rvol, wx ? ez_same_sample : NULL);
+  if (wx && (ez_same.fresh || (rate && rate != ez_same.rate))) {
+    ez_same.fresh = 0;
+    if (rate) ez_same.rate = rate;
+    if (!ez.redraw && ez_screen == EZ_RADIO) ez_same_draw();
+  }
 }
 
 //------------------------------------------------------------------ about

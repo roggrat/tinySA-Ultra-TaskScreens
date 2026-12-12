@@ -2301,24 +2301,42 @@ void SI4432_Listen(int s)
 // Audio for the Radio task screen: the change of the level around its slow average goes to the DAC,
 // centred on half scale. gain is DAC counts per RSSI step (0.5 dB). Unlike SI4432_Listen the swing
 // does not depend on how deep the modulation is compared with the peak, so weak audio can be turned up.
-void SI4463_listen_gain(int gain)
+// Samples are made at a fixed 8333.3 per second (16 for every bit of a weather radio alert), each the
+// mean of all the readings that fit in that time, which is finer than the 0.5 dB steps of one reading.
+// tap, when given, gets every sample (256 per RSSI step) and stops the loop by returning true.
+// Returns the number of samples made.
+#define LISTEN_PERIOD (STM32_SYSCLK * 3 / 25000)
+uint32_t SI4463_listen_gain(int gain, bool (*tap)(int))
 {
   int32_t avg = (int32_t)Si446x_readRSSI() << 8;
   int32_t prev = 0;
+  uint32_t samples = 0;
+  CoreDebug->DEMCR |= CoreDebug_DEMCR_TRCENA_Msk;
+  DWT->CTRL |= DWT_CTRL_CYCCNTENA_Msk;     // the cycle counter is the clock
+  uint32_t t = DWT->CYCCNT;
   chSysLock();
   operation_requested &= ~(OP_LEVER|OP_TOUCH);
   chSysUnlock();
   do {
-    int32_t d = ((int32_t)Si446x_readRSSI() << 8) - avg;
+    int32_t sum = 0, n = 0;
+    do {
+      sum += Si446x_readRSSI();
+      n++;
+    } while ((uint32_t)(DWT->CYCCNT - t) < LISTEN_PERIOD);
+    t += LISTEN_PERIOD;
+    samples++;
+    int32_t d = (sum << 8) / n - avg;
     avg += d >> 10;                       // follows fading, not audio
+    if (tap && tap(d)) break;
     d = (d * gain) >> 8;
-    d = (d + prev) / 2;                   // takes the edge off the 0.5 dB steps
+    d = (d + prev) / 2;
     prev = d;
     if (d > 2047) d = 2047;
     if (d < -2047) d = -2047;
     DAC->DHR12R1 = 2048 + d;
   } while (operation_requested == OP_NONE);
   DAC->DHR12R1 = 0;
+  return samples;
 }
 #endif
 

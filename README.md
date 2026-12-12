@@ -158,6 +158,26 @@ sounds rough.
 - The signal level is measured each time you tune; tap the screen to measure
   again. The sound stops for a moment whenever the screen is touched.
 
+#### Weather radio alerts
+
+![Waiting for an alert, on the unit](doc/taskscreens/unit-radio-weather.png)
+![A decoded alert, in the simulator](doc/taskscreens/sim-radio-alert.png)
+
+On the **Weather (US)** band the screen also listens for the data burst that
+NOAA weather radio sends before every alert and before the weekly test (SAME:
+two tones, 521 bits per second). When one is received it shows the kind of
+alert, who sent it, how long it is valid, when it was issued and the areas as
+state and county numbers (FIPS). The end-of-message burst marks it as ended.
+
+**This has never decoded a real broadcast.** The decoder passes with made-up
+bursts in the simulator, with noise and with the sample clock up to 1.5% off,
+and the unit keeps the sample rate it needs (8332 per second measured, 8333
+wanted). Whether the audio the tinySA gets from a real weather station is
+clean enough is not known. Do not rely on it for warnings.
+
+Only one burst needs to be received whole; there is no voting between the
+three. Alerts for more than about nine areas do not fit and are dropped.
+
 ### Full Analyzer and the way back
 
 ![Stock MODE menu with the new entry](doc/taskscreens/unit-stock-mode-menu.png)
@@ -207,7 +227,7 @@ with other gcc versions are known to show noise or fail the self test. See
     cd tinySA-Ultra-TaskScreens
     make TARGET=F303
 
-The firmware is `build/tinySA4.bin`, about 222 KB of the 240 KB available.
+The firmware is `build/tinySA4.bin`, about 225 KB of the 240 KB available.
 
 ## Install
 
@@ -242,7 +262,7 @@ jog button held in at power on.
     make -C sim
 
 compiles the same `ez_ui.c` on a PC against a frame buffer and a made-up
-spectrum, plays a list of taps and jog moves, checks 37 things about the
+spectrum, plays a list of taps and jog moves, checks 45 things about the
 result, and writes a picture of every screen to `sim/out`. It stops with an
 error if anything is drawn outside the screen. Written on macOS, where the
 pictures are converted to PNG; elsewhere they stay BMP.
