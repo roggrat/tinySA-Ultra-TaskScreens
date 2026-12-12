@@ -200,7 +200,8 @@ static void ez_hal_input(void) {}
 static float ez_hal_measure(freq_t f);
 static freq_t listening_to;
 static int listen_calls;
-static void ez_hal_listen(freq_t f) { listening_to = f; listen_calls++; }
+static int listen_gain;
+static void ez_hal_listen(freq_t f, int gain) { listening_to = f; listen_gain = gain; listen_calls++; }
 static bool ez_hal_abort(void) { return false; }
 
 #include "../ez_ui.c"
@@ -397,7 +398,11 @@ int main(void)
   expect(ez.radio_f == 95000000 && listening_to == 95150000, "jog steps 100 kHz and retunes");
   ez_touch(400, 90); run(1);                            // STEP -> 1 kHz
   ez_jog(-1); run(1);
-  expect(ez.radio_f == 94999000, "fine step is 1 kHz");
+  expect(ez.radio_f == 94975000, "fine step for FM is 25 kHz");
+  expect(listen_gain == 64, "volume starts at 3");
+  ez_touch(180, 130); run(1);                           // VOL
+  expect(listen_gain == 128, "VOL turns the sound up");
+  save("23_radio_vol");
   ez_touch(40, 48);                                     // band left: AM broadcast
   run(2);
   expect(ez.radio_f == 530000 && rbw_set == 100 && listening_to == 530000, "AM broadcast: 10 kHz filter, tuned on frequency");

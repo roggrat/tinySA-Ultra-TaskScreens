@@ -9149,10 +9149,10 @@ static float ez_hal_measure(freq_t f)
 }
 
 // Tune and send the level of the signal to the audio output until a touch, a jog move or a command
-static void ez_hal_listen(freq_t f)
+static void ez_hal_listen(freq_t f, int gain)
 {
   perform(false, 0, f, false);
-  SI4432_Listen(0);
+  SI4463_listen_gain(gain);
 }
 
 static bool ez_hal_abort(void)

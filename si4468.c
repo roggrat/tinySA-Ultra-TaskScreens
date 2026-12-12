@@ -2297,6 +2297,29 @@ void SI4432_Listen(int s)
   count = 0;
 //  dacPutChannelX(&DACD2, 0, 0);
 }
+
+// Audio for the Radio task screen: the change of the level around its slow average goes to the DAC,
+// centred on half scale. gain is DAC counts per RSSI step (0.5 dB). Unlike SI4432_Listen the swing
+// does not depend on how deep the modulation is compared with the peak, so weak audio can be turned up.
+void SI4463_listen_gain(int gain)
+{
+  int32_t avg = (int32_t)Si446x_readRSSI() << 8;
+  int32_t prev = 0;
+  chSysLock();
+  operation_requested &= ~(OP_LEVER|OP_TOUCH);
+  chSysUnlock();
+  do {
+    int32_t d = ((int32_t)Si446x_readRSSI() << 8) - avg;
+    avg += d >> 10;                       // follows fading, not audio
+    d = (d * gain) >> 8;
+    d = (d + prev) / 2;                   // takes the edge off the 0.5 dB steps
+    prev = d;
+    if (d > 2047) d = 2047;
+    if (d < -2047) d = -2047;
+    DAC->DHR12R1 = 2048 + d;
+  } while (operation_requested == OP_NONE);
+  DAC->DHR12R1 = 0;
+}
 #endif
 
 

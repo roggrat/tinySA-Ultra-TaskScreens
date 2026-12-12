@@ -2005,6 +2005,7 @@ enum {
 
 extern const uint8_t SI4432_RBW_count;
 extern void SI4432_Listen(int s);
+extern void SI4463_listen_gain(int gain);
 
 #ifdef TINYSA4
 // si4432.c

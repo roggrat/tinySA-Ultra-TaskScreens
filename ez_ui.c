@@ -56,7 +56,7 @@ static const uint8_t  ez_atts[]  = {0, 10, 20, 30, 40, 50, 60};         // dB
 static struct {
   uint8_t sel, band, txband, att, step, win, redraw, top_set;
   uint8_t kp_kind, kp_len, back, stale;
-  uint8_t rband, rmode, rfine;
+  uint8_t rband, rmode, rfine, rvol;
   int8_t  seek;
   freq_t  radio_f;
   char    kp_buf[13];
@@ -65,7 +65,7 @@ static struct {
   float   hold, saved_gain;
   uint8_t hist_n;
   int8_t  hist[EZ_HIST_N];
-} ez = { .band = 14, .txband = 5, .att = 4, .step = 2, .win = 1, .hunt_f = 146520000, .rband = 1, .rmode = 1, .radio_f = 87500000 };
+} ez = { .band = 14, .txband = 5, .att = 4, .step = 2, .win = 1, .hunt_f = 146520000, .rband = 1, .rmode = 1, .rvol = 2, .radio_f = 87500000 };
 
 static char ez_buf[64];
 
@@ -596,8 +596,9 @@ static const ez_rband_t ez_rbands[] = {
 };
 #define EZ_RBANDS ((int)(sizeof ez_rbands / sizeof ez_rbands[0]))
 // per mode: name, filter width in 0.1 kHz, tuning offset in kHz to put the signal on the filter edge
-static const struct { const char *name; uint16_t rbw_x10, offset; } ez_rmodes[] = {
-  {"AM", 100, 0}, {"FM", 3000, 150}, {"NFM", 300, 15},
+// and the fine tuning step in kHz
+static const struct { const char *name; uint16_t rbw_x10, offset; uint8_t fine; } ez_rmodes[] = {
+  {"AM", 100, 0, 1}, {"FM", 3000, 150, 25}, {"NFM", 300, 15, 1},
 };
 
 static void ez_radio_tune(void)
@@ -611,7 +612,7 @@ static void ez_radio_tune(void)
   pause_sweep();                          // no sweep: ez_run() tunes and listens
 }
 
-static uint32_t ez_radio_step(void) { return ez.rfine ? 1 : ez_rbands[ez.rband].step; }
+static uint32_t ez_radio_step(void) { return ez.rfine ? ez_rmodes[ez.rmode].fine : ez_rbands[ez.rband].step; }
 
 static void ez_radio_freq(void)
 {
@@ -632,15 +633,17 @@ static void ez_radio_draw(void)
   ez_step_label(ez_buf, sizeof ez_buf, "STEP", ez_radio_step());
   ez_btn(328, 74, 144, 32, ez_buf, EZ_BTN);
   plot_printf(ez_buf, sizeof ez_buf, "MODE %s", ez_rmodes[ez.rmode].name);
-  ez_btn(8, 116, 150, 32, ez_buf, EZ_BTN);
-  ez_btn(166, 116, 150, 32, S_LARROW " SEEK", EZ_BTN);
-  ez_btn(324, 116, 148, 32, "SEEK " S_RARROW, EZ_BTN);
+  ez_btn(8, 116, 110, 32, ez_buf, EZ_BTN);
+  plot_printf(ez_buf, sizeof ez_buf, "VOL %d", ez.rvol + 1);
+  ez_btn(126, 116, 110, 32, ez_buf, EZ_BTN);
+  ez_btn(244, 116, 110, 32, S_LARROW " SEEK", EZ_BTN);
+  ez_btn(362, 116, 110, 32, "SEEK " S_RARROW, EZ_BTN);
   ez_text(0, "Signal", 12, 172, EZ_DIM, EZ_BG);
   ez_fill(20, 200, 440, 18, EZ_PANEL);
   static const char * const t[] = {
-    "Sound comes from the audio output of the tinySA, there is no volume",
-    "control. FM is heard on the edge of the filter: if it sounds rough,",
-    "tap STEP for 1 kHz steps and tune a little up or down.",
+    "Sound comes from the audio output of the tinySA. VOL has 5 steps.",
+    "FM is heard on the edge of the filter: if it is weak or rough, tap",
+    "STEP for small steps and tune a little up or down.",
     "The level is measured when you tune; tap it to measure again.",
   };
   for (int i = 0; i < 4; i++) ez_text(0, t[i], 12, 236 + i * 16, EZ_DIM, EZ_BG);
@@ -719,7 +722,7 @@ static void ez_radio_listen(void)
     return;
   }
   ez_radio_meter();
-  ez_hal_listen(ez.radio_f + ez_khz(ez_rmodes[ez.rmode].offset));
+  ez_hal_listen(ez.radio_f + ez_khz(ez_rmodes[ez.rmode].offset), 16 << ez.rvol);
 }
 
 //------------------------------------------------------------------ about
@@ -949,11 +952,12 @@ void ez_touch(int x, int y)
     if (EZ_IN(x, y, 0, 30, 136, 40)) ez_radio_band(x < 68 ? -1 : 1);
     else if (EZ_IN(x, y, 0, 70, 320, 42)) ez_kp_open(EZ_KP_RADIO_F);
     else if (EZ_IN(x, y, 320, 70, 160, 42)) { ez.rfine = !ez.rfine; ez.redraw = 1; }
-    else if (EZ_IN(x, y, 0, 112, 162, 40)) {
+    else if (EZ_IN(x, y, 0, 112, 122, 40)) {
       ez.rmode = (ez.rmode + 1) % 3;
       ez_radio_tune();
       ez.redraw = 1;
-    } else if (EZ_IN(x, y, 162, 112, 318, 40)) ez.seek = x < 320 ? -1 : 1;
+    } else if (EZ_IN(x, y, 122, 112, 118, 40)) { ez.rvol = (ez.rvol + 1) % 5; ez.redraw = 1; }
+    else if (EZ_IN(x, y, 240, 112, 240, 40)) ez.seek = x < 358 ? -1 : 1;
     break;
   case EZ_KEYPAD:
     ez_kp_touch(x, y);

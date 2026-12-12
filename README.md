@@ -31,9 +31,9 @@ tinySA is a trademark of its owner. The stock firmware's own README is kept as
 - **No reading has been checked against a known signal yet.** Transmitter
   Check in particular has only seen made-up signals in the simulator. Treat its
   pass or fail as a hint until you have compared it with the stock analyzer.
-- **Nobody has listened to the Radio screen yet.** On the unit it tunes, sets
-  the filter and runs the stock audio routine, but the tests were done with no
-  antenna and no headphones. How good it sounds, FM above all, is unknown.
+- **The Radio screen is barely tested by ear.** A first try without a proper
+  antenna gave faint audio; the volume control was added after that and has
+  not been listened to yet. How good it sounds, FM above all, is unknown.
 - The tinySA Ultra+ and the basic tinySA are untested. The screens are built
   for the Ultra's 480x320 display only.
 - There is no ready-made binary yet; you build it yourself (below).
@@ -136,10 +136,10 @@ screen switches it off.
 ![Radio on the unit, AM](doc/taskscreens/unit-radio-am.png)
 
 Tune to a station and listen on the audio output of the tinySA. There is no
-loudspeaker and no volume control: use headphones or an amplifier with its
-own.
+loudspeaker: use headphones or an amplifier. **VOL** has five steps, each
+twice as loud as the one before; the high ones distort on strong modulation.
 
-The tinySA has no real AM or FM detector. This screen uses the stock LISTEN
+The tinySA has no real AM or FM detector. This screen works like the stock LISTEN
 function, which sends the level of the signal inside the filter to the audio
 output. That is AM reception as it stands. FM is received by tuning the filter
 so that the station sits on its edge, where a change of frequency becomes a
@@ -154,7 +154,7 @@ sounds rough.
 - **SEEK** steps through the band and stops on the middle of the next signal
   that stands 15 dB above the weakest level met on the way. Any touch stops it.
 - Tap the frequency to type one, step with the jog switch, **STEP** switches
-  between the band's step and 1 kHz.
+  between the band's step and a fine step (25 kHz on FM, 1 kHz otherwise).
 - The signal level is measured each time you tune; tap the screen to measure
   again. The sound stops for a moment whenever the screen is touched.
 
@@ -242,7 +242,7 @@ jog button held in at power on.
     make -C sim
 
 compiles the same `ez_ui.c` on a PC against a frame buffer and a made-up
-spectrum, plays a list of taps and jog moves, checks 34 things about the
+spectrum, plays a list of taps and jog moves, checks 37 things about the
 result, and writes a picture of every screen to `sim/out`. It stops with an
 error if anything is drawn outside the screen. Written on macOS, where the
 pictures are converted to PNG; elsewhere they stay BMP.
