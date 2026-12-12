@@ -2306,6 +2306,7 @@ void SI4432_Listen(int s)
 // tap, when given, gets every sample (256 per RSSI step) and stops the loop by returning true.
 // Returns the number of samples made.
 #define LISTEN_PERIOD (STM32_SYSCLK * 3 / 25000)
+int32_t SI4463_listen_raw;                // the level of the last sample, RSSI steps of 0.5 dB times 256
 uint32_t SI4463_listen_gain(int gain, bool (*tap)(int))
 {
   int32_t avg = (int32_t)Si446x_readRSSI() << 8;
@@ -2325,7 +2326,8 @@ uint32_t SI4463_listen_gain(int gain, bool (*tap)(int))
     } while ((uint32_t)(DWT->CYCCNT - t) < LISTEN_PERIOD);
     t += LISTEN_PERIOD;
     samples++;
-    int32_t d = (sum << 8) / n - avg;
+    SI4463_listen_raw = (sum << 8) / n;
+    int32_t d = SI4463_listen_raw - avg;
     avg += d >> 10;                       // follows fading, not audio
     if (tap && tap(d)) break;
     d = (d * gain) >> 8;

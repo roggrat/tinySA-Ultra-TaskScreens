@@ -276,7 +276,11 @@ VNA_SHELL_FUNCTION(cmd_avoid)
 VNA_SHELL_FUNCTION(cmd_ultra)
 {
   const char *ultra_cmd = "off|on|auto|start|harm";
-  if (argc<1 || argc>2)
+  if (argc == 0) {                         // for a program: is it enabled?
+    shell_printf("ultra %s\r\n", config.ultra ? "on" : "off");
+    return;
+  }
+  if (argc>2)
     goto usage;
   if (argv[0][0] == '?')
     goto usage;
@@ -1376,6 +1380,182 @@ VNA_SHELL_FUNCTION(cmd_abort)
     abort_enabled = i;
   } else
     operation_requested = OP_CONSOLE;
+}
+
+#ifdef TINYSA4
+// audio {frequency} [rbw in kHz]: the receiver as a radio for the PC. Tunes to the frequency and sends
+// '{' and then, until the next command arrives or the tinySA is touched, the level of the signal as
+// 16 bit little endian numbers: 8333.33 a second, each the change from the slow average in 1/512 dB.
+// The PC makes sound of it (see companion/). No prompt follows: the command that ended it answers.
+static int16_t audio_buf[64];
+static uint8_t audio_n;
+static bool audio_tap(int d)
+{
+  if (d > 32767) d = 32767;
+  if (d < -32768) d = -32768;
+  audio_buf[audio_n++] = d;
+  if (audio_n < 64)
+    return false;
+  audio_n = 0;
+  streamWrite(shell_stream, (uint8_t *)audio_buf, sizeof audio_buf);
+  if ((uint32_t)shell_stream != (uint32_t)&SDU1)
+    return false;
+  // The next command ends the stream. Look for its first bytes here: the shell thread may still be
+  // waiting for this command to finish, and then it reads nothing and requests nothing.
+  chSysLock();
+  bool waiting = !bqIsEmptyI(&SDU1.ibqueue);
+  chSysUnlock();
+  return waiting || SDU1.config->usbp->state != USB_ACTIVE;
+}
+
+VNA_SHELL_FUNCTION(cmd_audio)
+{
+  if (argc < 1 || argc > 2 || argv[0][0] == '?') {
+    usage_printf("audio {frequency(Hz)} [rbw(kHz)]\r\n");
+    return;
+  }
+  if (setting.mode != M_LOW) {
+    shell_printf("audio needs the spectrum analyzer mode\r\n");
+    return;
+  }
+  freq_t f = my_atoui(argv[0]);
+  if (f > maxFreq) {
+    shell_printf("frequency is too high\r\n");
+    return;
+  }
+  uint32_t old_rbw = setting.rbw_x10;
+  set_RBW(argc > 1 ? (uint32_t)(my_atof(argv[1]) * 10) : 100);
+  dirty = true;
+  perform(false, 0, f, false);
+  audio_n = 0;
+  streamPut(shell_stream, '{');
+  SI4463_listen_gain(0, audio_tap);
+  set_RBW(old_rbw);
+  dirty = true;
+  redraw_request = 0;
+}
+#endif
+
+// station: lists the radio presets. station clear | station add {frequency(Hz)} {am|fm|nfm} {name} |
+// station save. A _ in a name is shown as a space. save writes them to stations.ini on the SD card,
+// as station commands, which are run again at power on.
+// The user's own bands of the Band Scan screen: band, band clear, band add {start} {stop} {name},
+// band save (bands.ini on the SD card, read at power-on). A _ in a name is shown as a space.
+VNA_SHELL_FUNCTION(cmd_band)
+{
+  if (argc == 0) {
+    for (int i = 0; i < ez_custom_count; i++)
+      shell_printf("%D %D %s\r\n", (freq_t)ez_custom[i].lo * 1000, (freq_t)ez_custom[i].hi * 1000, ez_custom[i].name);
+    return;
+  }
+  int op = get_str_index(argv[0], "clear|add|save");
+  if (op == 0 && argc == 1) {
+    ez_custom_count = 0;
+  } else if (op == 1 && argc == 4) {
+    freq_t a = my_atoui(argv[1]), b = my_atoui(argv[2]);
+    if (b <= a + 1000 || b > 12000000000ULL)
+      goto usage;
+    if (ez_custom_count >= EZ_CUSTOM) {
+      shell_printf("no room, %d is the most\r\n", EZ_CUSTOM);
+      return;
+    }
+    ez_custom_t *c = &ez_custom[ez_custom_count++];
+    c->lo = a / 1000;
+    c->hi = b / 1000;
+    unsigned i = 0;
+    for (; i < sizeof c->name - 1 && argv[3][i]; i++)
+      c->name[i] = argv[3][i] == '_' ? ' ' : argv[3][i];
+    c->name[i] = 0;
+  } else if (op == 2 && argc == 1) {
+#ifdef __USE_SD_CARD__
+    UINT size;
+    if (shell_stream == NULL)
+      return;
+    if (f_mount(fs_volume, "", 1) != FR_OK || f_open(fs_file, "bands.ini", FA_CREATE_ALWAYS | FA_WRITE) != FR_OK) {
+      shell_printf("no SD card\r\n");
+      return;
+    }
+    char *buf = (char *)spi_buffer;
+    int n = plot_printf(buf, 64, "band clear\r");
+    f_write(fs_file, buf, n, &size);
+    for (int i = 0; i < ez_custom_count; i++) {
+      char name[sizeof ez_custom[0].name];
+      unsigned k = 0;
+      for (; ez_custom[i].name[k]; k++)
+        name[k] = ez_custom[i].name[k] == ' ' ? '_' : ez_custom[i].name[k];
+      name[k] = 0;
+      n = plot_printf(buf, 64, "band add %u000 %u000 %s\r", ez_custom[i].lo, ez_custom[i].hi, name);
+      f_write(fs_file, buf, n, &size);
+    }
+    f_close(fs_file);
+    shell_printf("saved %d\r\n", ez_custom_count);
+#else
+    shell_printf("no SD card\r\n");
+#endif
+  } else {
+  usage:
+    usage_printf("band [clear|add {start(Hz)} {stop(Hz)} {name}|save]\r\n");
+  }
+}
+
+VNA_SHELL_FUNCTION(cmd_station)
+{
+  static const char modes[] = "am|fm|nfm";
+  static const char * const mode_name[] = {"am", "fm", "nfm"};
+  if (argc == 0) {
+    for (int i = 0; i < ez_station_count; i++)
+      shell_printf("%D %s %s\r\n", (freq_t)ez_stations[i].khz * 1000, mode_name[ez_stations[i].mode % 3], ez_stations[i].name);
+    return;
+  }
+  int op = get_str_index(argv[0], "clear|add|save");
+  if (op == 0 && argc == 1) {
+    ez_station_count = 0;
+  } else if (op == 1 && argc == 4) {
+    int mode = get_str_index(argv[2], modes);
+    freq_t f = my_atoui(argv[1]);
+    if (mode < 0 || f == 0 || f > maxFreq)
+      goto usage;
+    if (ez_station_count >= EZ_STATIONS) {
+      shell_printf("no room, %d is the most\r\n", EZ_STATIONS);
+      return;
+    }
+    ez_station_t *s = &ez_stations[ez_station_count++];
+    s->khz = f / 1000;
+    s->mode = mode;
+    unsigned i = 0;
+    for (; i < sizeof s->name - 1 && argv[3][i]; i++)
+      s->name[i] = argv[3][i] == '_' ? ' ' : argv[3][i];
+    s->name[i] = 0;
+  } else if (op == 2 && argc == 1) {
+#ifdef __USE_SD_CARD__
+    UINT size;
+    if (shell_stream == NULL)                   // run from the file itself
+      return;
+    if (f_mount(fs_volume, "", 1) != FR_OK || f_open(fs_file, "stations.ini", FA_CREATE_ALWAYS | FA_WRITE) != FR_OK) {
+      shell_printf("no SD card\r\n");
+      return;
+    }
+    char *buf = (char *)spi_buffer;
+    int n = plot_printf(buf, 64, "station clear\r");
+    f_write(fs_file, buf, n, &size);
+    for (int i = 0; i < ez_station_count; i++) {
+      char name[sizeof ez_stations[0].name];
+      unsigned k = 0;
+      for (; ez_stations[i].name[k]; k++)
+        name[k] = ez_stations[i].name[k] == ' ' ? '_' : ez_stations[i].name[k];
+      name[k] = 0;
+      n = plot_printf(buf, 64, "station add %u000 %s %s\r", ez_stations[i].khz, mode_name[ez_stations[i].mode % 3], name);
+      f_write(fs_file, buf, n, &size);
+    }
+    f_close(fs_file);
+    shell_printf("saved %d\r\n", ez_station_count);
+#else
+    shell_printf("no SD card\r\n");
+#endif
+  } else {
+  usage:
+    usage_printf("station [clear|add {frequency(Hz)} {%s} {name}|save]\r\n", modes);
+  }
 }
 
 VNA_SHELL_FUNCTION(cmd_scanraw)

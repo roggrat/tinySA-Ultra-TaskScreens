@@ -9159,6 +9159,9 @@ static uint32_t ez_hal_listen(freq_t f, int gain, bool (*tap)(int))
   return ms >= 500 ? (uint32_t)((uint64_t)n * 1000 / ms) : 0;
 }
 
+// The level of the sample the listening loop is handing over, in 1/512 dB
+static int32_t ez_hal_level(void) { return SI4463_listen_raw; }
+
 static bool ez_hal_abort(void)
 {
   return operation_requested != OP_NONE || (READ_PORT() & BUTTON_MASK) != previous_button_state;

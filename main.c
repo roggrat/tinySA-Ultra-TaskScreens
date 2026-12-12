@@ -222,6 +222,8 @@ static THD_FUNCTION(Thread1, arg)
 
 #ifdef __SD_CARD_LOAD__
   sd_card_load_config("autoload.ini");
+  sd_card_load_config("bands.ini");       // the user's own bands for the Band Scan
+  sd_card_load_config("stations.ini");    // radio presets saved from the PC
 #endif
 
   ez_home();                            // start in the home screen, the stock screens are one tap away
@@ -2845,6 +2847,11 @@ static const VNAShellCommand commands[] =
     {"hop"         , cmd_hop         , CMD_WAIT_MUTEX},
 #endif
     {"scanraw"     , cmd_scanraw     , CMD_WAIT_MUTEX | CMD_BINARY},
+    {"station"     , cmd_station     , CMD_WAIT_MUTEX | CMD_RUN_IN_LOAD},
+    {"band"        , cmd_band        , CMD_WAIT_MUTEX | CMD_RUN_IN_LOAD},
+#ifdef TINYSA4
+    {"audio"       , cmd_audio       , CMD_WAIT_MUTEX | CMD_BINARY},
+#endif
     {"abort"       , cmd_abort       , 0},
     {"zero"        , cmd_zero        , CMD_WAIT_MUTEX | CMD_RUN_IN_LOAD},   // Will set the scanraw measured value offset (128 or 174)
     {"sweep"       , cmd_sweep       , CMD_WAIT_MUTEX | CMD_RUN_IN_LOAD},

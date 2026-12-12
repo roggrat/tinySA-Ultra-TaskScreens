@@ -106,7 +106,7 @@
 #define __ULTRA__
 #define __USE_RTC__               // Enable RTC clock
 #define __USE_SD_CARD__           // Enable SD card support
-//#define __SD_CARD_LOAD__          // Allow run commands from SD card (config.ini in root), if enabled __SD_FILE_BROWSER__ scripts run from *.cmd in it
+#define __SD_CARD_LOAD__            // Allow run commands from SD card (config.ini in root), if enabled __SD_FILE_BROWSER__ scripts run from *.cmd in it
 #define __SD_CARD_DUMP_FIRMWARE__ // Allow dump firmware to SD card
 #define __SD_FILE_BROWSER__
 #define __USE_USB_MSC__           // USB DISK mode: SD card as USB mass storage next to the USB serial port
@@ -1696,6 +1696,15 @@ void set_ui_text(char *text);
 // Task screens in front of the stock user interface (ez_ui.c)
 extern uint8_t ez_screen;           // not 0: a task screen owns the display, the stock drawing is silent
 void ez_home(void);
+// Radio station presets, set from the PC with the station command
+#define EZ_STATIONS 16
+typedef struct { uint32_t khz; uint8_t mode; char name[15]; } ez_station_t;   // mode: 0 AM, 1 FM, 2 NFM
+extern ez_station_t ez_stations[EZ_STATIONS];
+extern uint8_t ez_station_count;
+#define EZ_CUSTOM 4
+typedef struct { uint32_t lo, hi; char name[12]; } ez_custom_t;   // kHz
+extern ez_custom_t ez_custom[EZ_CUSTOM];
+extern uint8_t ez_custom_count;
 void ez_run(bool completed);
 int btn_side(void);
 extern int si5351_available;
@@ -2006,6 +2015,7 @@ enum {
 extern const uint8_t SI4432_RBW_count;
 extern void SI4432_Listen(int s);
 extern uint32_t SI4463_listen_gain(int gain, bool (*tap)(int));
+extern int32_t SI4463_listen_raw;
 
 #ifdef TINYSA4
 // si4432.c
